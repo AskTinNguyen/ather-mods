@@ -104,5 +104,26 @@ await turn([write]);
 const trackedNow = await state.readTracked(ctxOf(AUTO as never).io as never);
 expect("auto-track: a write into another checkout's intent tracks it in that checkout", trackedNow?.slug === "login" && trackedNow.root.toLowerCase() === web2.replace(/\\/g, "/").toLowerCase(), trackedNow);
 
+// The ask rules Ather answers itself: a held command behind shell keywords, wrappers or git's global options is
+// still one of its own; a held prefix only inside quotes, a heredoc or another command's arguments is not.
+const { isOurs } = await import("../../paseo/ather-automata/server/rules.ts");
+const HELD = ["git push", "git merge", "git pull", "gh pr merge", "gh api"];
+const ours = [
+  "cd /d/lanes/x && git -c credential.https://github.com.helper= -c 'credential.https://github.com.helper=!gh auth git-credential' push -q origin HEAD",
+  "for n in 49 50; do gh pr merge $n --admin; done",
+  "if true; then git push; fi",
+  "timeout 600 git push -u origin x 2>&1 | tail -5",
+  "git -C /d/x merge --no-edit abc",
+  "GIT_X=1 git pull",
+];
+const notOurs = ["git commit -m 'fix push'", "git log --grep push", "echo git push", "cat <<'EOF'\ngit push\nEOF", "gh pr create --title 'gh api'", "git -c a=b status"];
+expect("isOurs: held commands behind keywords, wrappers and git's global options are Ather's", ours.every((one) => isOurs(one, HELD)), ours.filter((one) => !isOurs(one, HELD)));
+expect("isOurs: a held prefix in quotes, a heredoc or arguments is not", notOurs.every((one) => !isOurs(one, HELD)), notOurs.filter((one) => isOurs(one, HELD)));
+
+// A process that exits before reading its stdin (git failing at start) is reported, and the plugin keeps running.
+const { run } = await import("../../paseo/ather-automata/server/io.ts");
+const early = await run(["git", "-C", join(BASE, "no-such-folder"), "cat-file", "--batch"], { stdin: "HEAD:a\n".repeat(200000) });
+expect("run: stdin to a process that exited at once fails that call, not the plugin", early.exitCode !== 0, early);
+
 removeDir(BASE);
 finish({ title: "Ather Automata for Paseo: the server over a real checkout", report: REPORT });

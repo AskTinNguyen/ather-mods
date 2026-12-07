@@ -2,7 +2,7 @@
 // before a tool call, but a Claude "ask" rule fires even in bypass mode and reaches the plugin as a
 // permission request. Ather answers those itself (server/watch.ts): held while away, allowed otherwise.
 
-import { bareCommand, segments } from "./ather/shell.mjs";
+import { bareCommand, segments, withoutHeredocs } from "./ather/shell.mjs";
 import type { Pack } from "./lane";
 
 const COMMON = ["git push", "git merge", "git pull", "gh pr merge", "gh api"];
@@ -62,10 +62,25 @@ export function askRules(prefixes: readonly string[], gateBriefs: boolean): stri
   return rules;
 }
 
+// Quoted text, folded to one word so a quoted `-c` value with spaces stays one option.
+const QUOTED = /'[^']*'|"(?:[^"\\]|\\.)*"/g;
+// Shell keywords and wrappers that can open a segment (`for …; do gh pr merge …`, `then git push`, `timeout 600 git push`).
+const LEADING_WORDS = /^(?:(?:do|then|else|elif|time|!|\{|\(|timeout\s+\d+[smhd]?)\s+)+/;
+// git's global options before its subcommand (`git -c credential.helper=… push`, `git -C dir merge`).
+const GIT_GLOBALS = /^git(?:\s+(?:-[cC]\s+\S+|--[a-z-]+(?:=\S+)?|-[pP]))+(?=\s)/;
+
+// A segment as typed, and with what can come before its command taken off: shell keywords and wrappers, env
+// assignments and runners (`npx prisma` is also the bare `prisma`), git's global options.
+function commandForms(segment: string) {
+  const typed = segment.trim().toLowerCase();
+  const bare = String(bareCommand(typed.replace(LEADING_WORDS, ""))).trim();
+  return [typed, bare, bare.replace(GIT_GLOBALS, "git")];
+}
+
 // Whether a command asked only because of Ather's rules: one of its segments starts with a held prefix.
 export function isOurs(command: string, prefixes: readonly string[]) {
   const lower = prefixes.map((one) => one.toLowerCase());
   const starts = (text: string) => lower.some((prefix) => text === prefix || text.startsWith(`${prefix} `));
-  // `npx prisma` matches as typed and as the bare `prisma`.
-  return (segments(command) as string[]).some((segment) => starts(segment.trim().toLowerCase()) || starts(String(bareCommand(segment)).trim().toLowerCase()));
+  const folded = withoutHeredocs(command).replace(QUOTED, "Q");
+  return (segments(folded) as string[]).some((segment) => commandForms(segment).some(starts));
 }

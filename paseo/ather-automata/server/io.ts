@@ -129,6 +129,10 @@ export function run(argv: string[], options: { cwd?: string; timeoutMs?: number;
         resolve({ exitCode: code, stdout: String(stdout ?? ""), stderr: String(stderr || (error ? error.message : "")) });
       },
     );
+    // A process that exits before reading all of its stdin (git failing at start, the timeout) makes the
+    // write fail with EOF or EPIPE. Unhandled, that error kills the whole plugin, and with it the answers
+    // to Ather's own ask rules. The exit callback above still reports how the process ended.
+    child.stdin?.on("error", () => undefined);
     if (options.stdin !== undefined) child.stdin?.end(options.stdin);
   });
 }
