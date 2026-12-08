@@ -115,8 +115,25 @@ const ours = [
   "timeout 600 git push -u origin x 2>&1 | tail -5",
   "git -C /d/x merge --no-edit abc",
   "GIT_X=1 git pull",
+  "cd /d/x; git tag -f t HEAD >/dev/null; (time timeout 7000 git merge --no-commit --no-ff origin/main) > /c/tmp/m.log 2>&1",
+  "GIT_TERMINAL_PROMPT=0 timeout 900 git push -u origin x 2>&1 | tail -3",
+  'echo "gh: $(timeout 20 gh api rate_limit -q .rate.remaining 2>&1)"',
+  "{ git push; } 2>&1",
+  "M=$(gh pr merge 5 --admin)",
+  `for n in 1 2; do echo "#$n: $(gh api repos/o/r/issues/$n/sub_issues --jq '[.[]|select(.state=="open")|.number]|join(" ")')"; done`,
+  "echo `git pull`",
 ];
-const notOurs = ["git commit -m 'fix push'", "git log --grep push", "echo git push", "cat <<'EOF'\ngit push\nEOF", "gh pr create --title 'gh api'", "git -c a=b status"];
+const notOurs = [
+  "git commit -m 'fix push'",
+  "git log --grep push",
+  "echo git push",
+  "cat <<'EOF'\ngit push\nEOF",
+  "gh pr create --title 'gh api'",
+  "git -c a=b status",
+  'gh pr create --body "run (git push) later"',
+  "awk '{ print \"git push\" }' f",
+  'echo "${HOME}/git push"',
+];
 expect("isOurs: held commands behind keywords, wrappers and git's global options are Ather's", ours.every((one) => isOurs(one, HELD)), ours.filter((one) => !isOurs(one, HELD)));
 expect("isOurs: a held prefix in quotes, a heredoc or arguments is not", notOurs.every((one) => !isOurs(one, HELD)), notOurs.filter((one) => isOurs(one, HELD)));
 

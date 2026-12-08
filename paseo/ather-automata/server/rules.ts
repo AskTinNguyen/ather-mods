@@ -62,25 +62,80 @@ export function askRules(prefixes: readonly string[], gateBriefs: boolean): stri
   return rules;
 }
 
-// Quoted text, folded to one word so a quoted `-c` value with spaces stays one option.
-const QUOTED = /'[^']*'|"(?:[^"\\]|\\.)*"/g;
-// Shell keywords and wrappers that can open a segment (`for …; do gh pr merge …`, `then git push`, `timeout 600 git push`).
-const LEADING_WORDS = /^(?:(?:do|then|else|elif|time|!|\{|\(|timeout\s+\d+[smhd]?)\s+)+/;
+// Grouping starts a new command, as `;` does: `(time git merge …)`, `{ git push; }`.
+const GROUPING = /[(){}]/g;
+// One word that can come before the command itself: a shell keyword, a wrapper (`time`, `timeout 600`, `nohup`) or
+// an env assignment. Taken off one at a time, so they can come in any order.
+const LEADING_WORD = /^(?:do|then|else|elif|time|!|nohup|command|exec|env|timeout\s+(?:-\S+\s+)*\d+[smhd]?|[a-z_][a-z0-9_]*=\S*)\s+/;
 // git's global options before its subcommand (`git -c credential.helper=… push`, `git -C dir merge`).
 const GIT_GLOBALS = /^git(?:\s+(?:-[cC]\s+\S+|--[a-z-]+(?:=\S+)?|-[pP]))+(?=\s)/;
 
-// A segment as typed, and with what can come before its command taken off: shell keywords and wrappers, env
-// assignments and runners (`npx prisma` is also the bare `prisma`), git's global options.
-function commandForms(segment: string) {
-  const typed = segment.trim().toLowerCase();
-  const bare = String(bareCommand(typed.replace(LEADING_WORDS, ""))).trim();
-  return [typed, bare, bare.replace(GIT_GLOBALS, "git")];
+const isSubstitution = (text: string, at: number) => text[at] === "`" || (text[at] === "$" && text[at + 1] === "(");
+
+// The index where the quote or substitution opening at `at` closes (the text's length when it never does).
+function closeOf(text: string, at: number): number {
+  const open = text[at];
+  if (open === "'" || open === "`") {
+    const end = text.indexOf(open, at + 1);
+    return end < 0 ? text.length : end;
+  }
+  const isQuote = open === '"';
+  let depth = 0;
+  for (let i = isQuote ? at + 1 : at + 2; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === "\\") i += 1;
+    else if (isQuote && char === '"') return i;
+    else if (isSubstitution(text, i) || (!isQuote && (char === "'" || char === '"'))) i = closeOf(text, i);
+    else if (!isQuote && char === "(") depth += 1;
+    else if (!isQuote && char === ")" && depth-- === 0) return i;
+  }
+  return text.length;
 }
 
-// Whether a command asked only because of Ather's rules: one of its segments starts with a held prefix.
+// What a substitution at `at` runs, as runnable text between line breaks.
+const substituted = (text: string, at: number, close: number) => `\n${runnable(text.slice(at + (text[at] === "`" ? 1 : 2), close))}\n`;
+
+// The parts of a command line that run: quoted text becomes one word, but every command substitution, quoted
+// or not (`echo "$(gh api … -q '.a')"`), stands as commands of its own.
+function runnable(text: string): string {
+  let out = "";
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at] ?? "";
+    if (isSubstitution(text, at)) {
+      const close = closeOf(text, at);
+      out += substituted(text, at, close);
+      at = close;
+    } else if (char === "'" || char === '"') {
+      const close = closeOf(text, at);
+      out += "Q";
+      for (let i = at + 1; char === '"' && i < close; i += 1) {
+        if (text[i] === "\\") i += 1;
+        else if (isSubstitution(text, i)) {
+          const end = closeOf(text, i);
+          out += substituted(text, i, end);
+          i = end;
+        }
+      }
+      at = close;
+    } else out += char;
+  }
+  return out;
+}
+
+// A segment's command: keywords, wrappers, env assignments, runners (`npx prisma` is the bare `prisma`) and git's
+// global options taken off.
+function commandOf(segment: string) {
+  let text = segment.trim().toLowerCase();
+  for (let before = ""; before !== text; ) {
+    before = text;
+    text = String(bareCommand(text.replace(LEADING_WORD, ""))).trim();
+  }
+  return text.replace(GIT_GLOBALS, "git");
+}
+
+// Whether a command asked only because of Ather's rules: one of the commands it runs starts with a held prefix.
 export function isOurs(command: string, prefixes: readonly string[]) {
   const lower = prefixes.map((one) => one.toLowerCase());
   const starts = (text: string) => lower.some((prefix) => text === prefix || text.startsWith(`${prefix} `));
-  const folded = withoutHeredocs(command).replace(QUOTED, "Q");
-  return (segments(folded) as string[]).some((segment) => commandForms(segment).some(starts));
+  return (segments(runnable(withoutHeredocs(command)).replace(GROUPING, "\n")) as string[]).some((segment) => starts(segment.trim().toLowerCase()) || starts(commandOf(segment)));
 }
